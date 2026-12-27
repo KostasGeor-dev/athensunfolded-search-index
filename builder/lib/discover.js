@@ -4,11 +4,18 @@
 //   2. /posts?page=N                  (native listing, 6/page; paginated until the LAST page)      -> categories + completeness cross-check (reaches the oldest post)
 //   3. blog sitemap (via /sitemap.xml index)                                                       -> completeness cross-check (URLs)
 //   4. /feed (RSS)                                                                                 -> only a sanity check of the newest items (never the inventory: it lists few items)
-const normPath = p => { try { p = new URL(p, 'http://x').pathname; } catch (e) {} p = decodeURIComponent(p).toLowerCase(); return p.length > 1 ? p.replace(/\/+$/, '') : p; };
+const { decode } = require('./html');
+const normPath = p => { try { p = new URL(p, 'http://x').pathname; } catch (e) {} try { p = decodeURIComponent(p); } catch (e) {} p = p.toLowerCase(); return p.length > 1 ? p.replace(/\/+$/, '') : p; };
+// The listing data is embedded in the page as a JavaScript string literal (not a JSON string): it can contain \' and other escapes that JSON rejects.
+const JS_ESCAPES = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f', v: '\v', 0: '\0' };
+const unescapeJs = s => s.replace(/\\(u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|[\s\S])/g, (m, e) => e.length > 1 ? String.fromCharCode(parseInt(e.slice(1), 16)) : (Object.prototype.hasOwnProperty.call(JS_ESCAPES, e) ? JS_ESCAPES[e] : e));
 function parseListing(html) {
   const m = html.match(/"blogPostListing":"((?:[^"\\]|\\.)*)"/); if (!m) return null;
-  try { const inner = JSON.parse('"' + m[1].replace(/\\x([0-9a-fA-F]{2})/g, (a, x) => '\\u00' + x) + '"'); const d = JSON.parse(inner); return { posts: d.posts || [], total: (d.pagination && d.pagination.total) || 1, current: d.pagination && d.pagination.current }; } catch (e) { return null; }
+  try { const d = JSON.parse(unescapeJs(m[1])); if (!d || !Array.isArray(d.posts) || !d.posts.every(p => p && typeof p.path === 'string' && p.path.charAt(0) === '/')) return null; return { posts: d.posts, total: (d.pagination && d.pagination.total) || 1, current: d.pagination && d.pagination.current }; } catch (e) { return null; }
 }
+const oneLine = s => String(s == null ? '' : s).replace(/\s+/g, ' ').trim();
+// /blog-search values are HTML-encoded (e.g. &apos;): remove tags first, then decode once.
+const fromSearch = s => oneLine(decode(String(s == null ? '' : s).replace(/<\/?[a-zA-Z][^<>]*>/g, '')));
 async function viaSearch(c, log) {
   const rows = []; let total = null, pages = 0; const LIMIT = 50;
   for (let page = 1; page <= 200; page++) { const r = await c.get('/blog-search?limit=' + LIMIT + '&page=' + page, 'application/json'); if (r.status !== 200) throw new Error('/blog-search page ' + page + ' returned HTTP ' + r.status); let j; try { j = JSON.parse(r.body); } catch (e) { throw new Error('/blog-search page ' + page + ' is not JSON'); } if (!Array.isArray(j.data)) throw new Error('/blog-search: unexpected shape'); pages++; if (typeof j.total === 'number') total = j.total; rows.push(...j.data); if (!j.data.length || j.data.length < LIMIT || (total != null && rows.length >= total)) break; }
@@ -32,10 +39,10 @@ async function discover(c, log) {
   log = log || (() => {}); const rep = { warnings: [], errors: [], sources: {} };
   const s = await viaSearch(c); const l = await viaListing(c); const sm = await viaSitemap(c); const f = await viaFeed(c);
   const posts = new Map(); const dup = [];
-  for (const r of s.rows.filter(x => x.type === 'post' && x.path)) { const k = normPath(r.path); if (posts.has(k)) { dup.push(k); continue; } posts.set(k, { id: r.id, path: k, title: String(r.name || '').replace(/<[^>]+>/g, '').trim(), desc: String(r.description || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim(), ts: Date.parse(r.publication_date) || 0, img: (r.image && (typeof r.image === 'string' ? r.image : r.image.path)) || '', thumb: (r.image && r.image.thumbnail) || '', cats: [], src: { search: true, listing: false, sitemap: false } }); }
+  for (const r of s.rows.filter(x => x.type === 'post' && x.path)) { const k = normPath(r.path); if (posts.has(k)) { dup.push(k); continue; } posts.set(k, { id: r.id, path: k, title: fromSearch(r.name), desc: fromSearch(r.description), ts: Date.parse(r.publication_date) || 0, img: (r.image && (typeof r.image === 'string' ? r.image : r.image.path)) || '', thumb: (r.image && r.image.thumbnail) || '', cats: [], src: { search: true, listing: false, sitemap: false } }); }
   rep.sources.search = { rows: s.rows.length, posts: posts.size, pages: s.pages, total: s.total, nonPostRows: s.rows.length - posts.size - dup.length };
   if (dup.length) rep.warnings.push('duplicate canonical paths in /blog-search ignored: ' + dup.join(', '));
-  const lp = new Set(); for (const p of l.posts) { const k = normPath(p.path); lp.add(k); let e = posts.get(k); if (!e) { e = { id: p.id, path: k, title: String(p.name || '').trim(), desc: String(p.description || '').trim(), ts: (p.dateTs || 0) * 1000, img: p.image || '', thumb: '', cats: [], src: { search: false, listing: true, sitemap: false } }; posts.set(k, e); rep.warnings.push('in listing but not in /blog-search (indexed anyway): ' + k); } e.src.listing = true; e.cats = (p.categories || []).map(x => ({ slug: String(x.path || '').replace(/^\/?(category\/)?/, ''), name: x.name })); if (!e.img && p.image) e.img = p.image; }
+  const lp = new Set(); for (const p of l.posts) { const k = normPath(p.path); lp.add(k); let e = posts.get(k); if (!e) { e = { id: p.id, path: k, title: oneLine(p.name), desc: oneLine(p.description), ts: (p.dateTs || 0) * 1000, img: p.image || '', thumb: '', cats: [], src: { search: false, listing: true, sitemap: false } }; posts.set(k, e); rep.warnings.push('in listing but not in /blog-search (indexed anyway): ' + k); } e.src.listing = true; if (oneLine(p.name)) e.title = oneLine(p.name); if (oneLine(p.description)) e.desc = oneLine(p.description); /* the listing holds the unencoded text */ e.cats = (Array.isArray(p.categories) ? p.categories : []).filter(Boolean).map(x => ({ slug: String(x.path || '').replace(/^\/?(category\/)?/, ''), name: x.name })); if (!e.img && p.image) e.img = p.image; }
   rep.sources.listing = { pages: l.pages.length, lastPage: l.lastPage, posts: l.posts.length, distinct: lp.size, reachedLastPage: l.pages.length === l.lastPage };
   const smSet = new Set(sm.urls); for (const e of posts.values()) { if (smSet.has(e.path)) e.src.sitemap = true; }
   rep.sources.sitemap = { ok: sm.ok, urls: sm.urls.length, postsFound: [...posts.values()].filter(e => e.src.sitemap).length };

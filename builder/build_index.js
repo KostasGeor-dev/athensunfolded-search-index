@@ -21,6 +21,7 @@ async function run() {
   for (const a of articles) {
     let r; try { r = await c.get(a.path); } catch (e) { if (e.blocked) throw e; report.failed.push({ path: a.path, reason: String(e.message) }); continue; }
     if (r.status !== 200) { report.failed.push({ path: a.path, reason: 'HTTP ' + r.status }); continue; }
+    if (!/<\/html>\s*$/i.test(r.body)) { report.failed.push({ path: a.path, reason: 'page is incomplete (no closing </html>)' }); continue; }
     const x = extractArticle(r.body); if (!x.hasProse) { report.failed.push({ path: a.path, reason: 'article body container (.jn-prose) not found' }); continue; }
     const canon = x.canonical ? normPath(x.canonical) : a.path; if (canon !== a.path) report.warnings.push('canonical differs from listed path: ' + a.path + ' -> ' + canon + ' (indexed under the canonical URL)');
     if (x.robots && /noindex/i.test(x.robots)) report.warnings.push('article is marked noindex (indexed for on-site search): ' + a.path);

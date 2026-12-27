@@ -8,6 +8,6 @@
   "scripts": {
     "build": "node builder/build_index.js --base https://www.athensunfolded.com --out docs --pace 1500",
     "check": "node builder/check_index.js --base https://www.athensunfolded.com --index docs --max-age-hours 36 --pace 1500",
-    "test": "node tests/lifecycle.js && node tests/check_index_test.js && node tests/heartbeat.js"
+    "test": "node tests/lifecycle.js && node tests/check_index_test.js && node tests/heartbeat.js && node tests/parser_test.js"
   }
 }
